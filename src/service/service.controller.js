@@ -8,7 +8,7 @@ const mongoose = require('mongoose');
 const getJobCards = async (req, res) => {
   try {
     const jobCards = await Service.find()
-      .populate('vehicle')
+      .populate({ path: 'vehicle', populate: [{ path: 'product' }, { path: 'customer' }] })
       .populate('customer')
       .populate('partsUsed.product')
       .populate('invoice')
@@ -16,6 +16,12 @@ const getJobCards = async (req, res) => {
 
     const syncedCards = jobCards.map(jc => {
       const jcObj = jc.toObject();
+      jcObj.customerName = jc.customer?.name || jc.customerName || jc.vehicle?.customer?.name || 'Walk-in Customer';
+      jcObj.customerPhone = jc.customer?.phone || jc.customerPhone || jc.vehicle?.customer?.phone || '';
+      jcObj.customerAddress = jc.customer?.address || jc.customerAddress || jc.vehicle?.customer?.address || '';
+      jcObj.chassisNo = jc.vehicle?.chassisNo || jc.chassisNo || 'N/A';
+      jcObj.vehicleModel = jc.vehicle?.product?.name || jc.vehicleModel || 'EV Vehicle';
+      jcObj.vehicleColor = jc.vehicle?.color || jc.vehicleColor || '';
       if (jc.invoice) {
         jcObj.paymentStatus = jc.invoice.paymentStatus === 'Paid' ? 'Paid' : 'Pending';
       }
@@ -32,7 +38,7 @@ const getJobCards = async (req, res) => {
 const getJobCardById = async (req, res) => {
   try {
     const jobCard = await Service.findById(req.params.id)
-      .populate('vehicle')
+      .populate({ path: 'vehicle', populate: [{ path: 'product' }, { path: 'customer' }] })
       .populate('customer')
       .populate('partsUsed.product')
       .populate('invoice');
@@ -40,6 +46,12 @@ const getJobCardById = async (req, res) => {
       return res.status(404).json({ message: 'Job Card not found' });
     }
     const jcObj = jobCard.toObject();
+    jcObj.customerName = jobCard.customer?.name || jobCard.customerName || jobCard.vehicle?.customer?.name || 'Walk-in Customer';
+    jcObj.customerPhone = jobCard.customer?.phone || jobCard.customerPhone || jobCard.vehicle?.customer?.phone || '';
+    jcObj.customerAddress = jobCard.customer?.address || jobCard.customerAddress || jobCard.vehicle?.customer?.address || '';
+    jcObj.chassisNo = jobCard.vehicle?.chassisNo || jobCard.chassisNo || 'N/A';
+    jcObj.vehicleModel = jobCard.vehicle?.product?.name || jobCard.vehicleModel || 'EV Vehicle';
+    jcObj.vehicleColor = jobCard.vehicle?.color || jobCard.vehicleColor || '';
     if (jobCard.invoice) {
       jcObj.paymentStatus = jobCard.invoice.paymentStatus === 'Paid' ? 'Paid' : 'Pending';
     }
@@ -54,34 +66,113 @@ const createJobCard = async (req, res) => {
   const session = await mongoose.startSession();
   session.startTransaction();
   try {
-    const { vehicle, customer, complaint, technician } = req.body;
+    const { 
+      vehicle, 
+      isCustomVehicle, 
+      chassisNo, 
+      vehicleModel, 
+      vehicleColor, 
+      customer, 
+      customerName, 
+      customerPhone, 
+      customerAddress, 
+      complaint, 
+      technician 
+    } = req.body;
     
-    if (!vehicle || !customer || !complaint) {
-      return res.status(400).json({ message: 'Vehicle, Customer, and Complaint details are required' });
-    }
-
-    const vehicleDoc = await Vehicle.findById(vehicle).session(session);
-    if (!vehicleDoc) {
+    if (!complaint || !complaint.trim()) {
       await session.abortTransaction();
       session.endSession();
-      return res.status(404).json({ message: 'Vehicle unit not found' });
+      return res.status(400).json({ message: 'Customer complaint description is required' });
     }
 
-    const customerDoc = await Customer.findById(customer).session(session);
-    if (!customerDoc) {
+    // 1. Resolve Customer
+    let customerDoc = null;
+    let customerId = null;
+    let finalCustName = (customerName || '').trim();
+    let finalCustPhone = (customerPhone || '').trim();
+    let finalCustAddress = (customerAddress || '').trim();
+
+    if (customer && mongoose.Types.ObjectId.isValid(customer)) {
+      customerDoc = await Customer.findById(customer).session(session);
+    }
+
+    if (customerDoc) {
+      customerId = customerDoc._id;
+      finalCustName = customerDoc.name;
+      finalCustPhone = customerDoc.phone;
+      finalCustAddress = customerDoc.address || '';
+    } else if (finalCustName) {
+      // Find or create walk-in customer record
+      if (finalCustPhone) {
+        customerDoc = await Customer.findOne({ phone: finalCustPhone }).session(session);
+      }
+      if (!customerDoc) {
+        customerDoc = new Customer({
+          name: finalCustName,
+          phone: finalCustPhone || '0000000000',
+          address: finalCustAddress || 'Walk-in Service Customer'
+        });
+        await customerDoc.save({ session });
+      }
+      customerId = customerDoc._id;
+      finalCustName = customerDoc.name;
+      finalCustPhone = customerDoc.phone;
+      finalCustAddress = customerDoc.address;
+    } else {
       await session.abortTransaction();
       session.endSession();
-      return res.status(404).json({ message: 'Customer not found' });
+      return res.status(400).json({ message: 'Customer name or selection is required' });
+    }
+
+    // 2. Resolve Vehicle (Sold Vehicle from dealership OR Custom vehicle)
+    const isCustom = Boolean(isCustomVehicle || vehicle === 'CUSTOM' || !vehicle);
+    let vehicleId = null;
+    let finalChassisNo = '';
+    let finalVehicleModel = '';
+    let finalVehicleColor = '';
+
+    if (!isCustom && vehicle && mongoose.Types.ObjectId.isValid(vehicle)) {
+      const vehicleDoc = await Vehicle.findById(vehicle).populate('product').session(session);
+      if (!vehicleDoc) {
+        await session.abortTransaction();
+        session.endSession();
+        return res.status(404).json({ message: 'Selected vehicle unit not found' });
+      }
+      vehicleId = vehicleDoc._id;
+      finalChassisNo = vehicleDoc.chassisNo;
+      finalVehicleModel = vehicleDoc.product?.name || 'EV Scooter';
+      finalVehicleColor = vehicleDoc.color || 'Standard';
+
+      // Mark vehicle status as SERVICE
+      vehicleDoc.status = 'SERVICE';
+      await vehicleDoc.save({ session });
+    } else {
+      finalChassisNo = (chassisNo || '').trim().toUpperCase();
+      if (!finalChassisNo) {
+        await session.abortTransaction();
+        session.endSession();
+        return res.status(400).json({ message: 'Please provide a valid chassis number' });
+      }
+      finalVehicleModel = (vehicleModel || 'Custom EV Unit').trim();
+      finalVehicleColor = (vehicleColor || 'Standard').trim();
     }
 
     const jobCardNo = 'JC-' + Date.now();
     const serviceRecord = new Service({
       jobCardNo,
       date: new Date(),
-      vehicle,
-      customer,
-      complaint,
-      technician: technician || '',
+      vehicle: vehicleId,
+      isCustomVehicle: isCustom,
+      chassisNo: finalChassisNo,
+      vehicleModel: finalVehicleModel,
+      vehicleColor: finalVehicleColor,
+      customer: customerId,
+      customerName: finalCustName,
+      customerPhone: finalCustPhone,
+      customerAddress: finalCustAddress,
+      complaint: complaint.trim(),
+      technician: (technician || '').trim(),
       partsUsed: [],
       labourCharges: 0,
       partsTotal: 0,
@@ -91,20 +182,16 @@ const createJobCard = async (req, res) => {
     });
 
     await serviceRecord.save({ session });
-    
-    // Set vehicle status to SERVICE
-    vehicleDoc.status = 'SERVICE';
-    await vehicleDoc.save({ session });
 
     await session.commitTransaction();
     session.endSession();
 
     await logAudit({
-      user: req.user.email,
+      user: req.user?.email || 'system',
       action: 'CREATE',
       entity: 'Service',
       entityId: serviceRecord._id.toString(),
-      details: `Opened service job card: ${jobCardNo} for vehicle chassis ${vehicleDoc.chassisNo}`,
+      details: `Opened service job card: ${jobCardNo} for customer ${finalCustName}, chassis: ${finalChassisNo}`,
       afterData: serviceRecord.toObject()
     });
 
@@ -113,7 +200,7 @@ const createJobCard = async (req, res) => {
     await session.abortTransaction();
     session.endSession();
     console.error('createJobCard error:', error);
-    res.status(500).json({ message: 'Server error' });
+    res.status(500).json({ message: error.message || 'Server error' });
   }
 };
 
@@ -121,7 +208,24 @@ const updateJobCard = async (req, res) => {
   const session = await mongoose.startSession();
   session.startTransaction();
   try {
-    const { inspectionNotes, technician, partsUsed, labourCharges, status, customer, vehicle, complaint, paymentStatus } = req.body;
+    const { 
+      inspectionNotes, 
+      technician, 
+      partsUsed, 
+      labourCharges, 
+      status, 
+      customer, 
+      customerName,
+      customerPhone,
+      customerAddress,
+      vehicle, 
+      isCustomVehicle,
+      chassisNo,
+      vehicleModel,
+      vehicleColor,
+      complaint, 
+      paymentStatus 
+    } = req.body;
     
     const serviceRecord = await Service.findById(req.params.id).session(session);
     if (!serviceRecord) {
@@ -132,24 +236,46 @@ const updateJobCard = async (req, res) => {
 
     const oldData = serviceRecord.toObject();
 
-    if (customer !== undefined && customer !== serviceRecord.customer.toString()) {
+    // Customer update
+    if (customer !== undefined && customer && customer !== serviceRecord.customer?.toString()) {
       const customerDoc = await Customer.findById(customer).session(session);
       if (customerDoc) {
-        serviceRecord.customer = customer;
+        serviceRecord.customer = customerDoc._id;
+        serviceRecord.customerName = customerDoc.name;
+        serviceRecord.customerPhone = customerDoc.phone;
+        serviceRecord.customerAddress = customerDoc.address || '';
       }
     }
+    if (customerName) serviceRecord.customerName = customerName.trim();
+    if (customerPhone) serviceRecord.customerPhone = customerPhone.trim();
+    if (customerAddress) serviceRecord.customerAddress = customerAddress.trim();
 
-    if (vehicle !== undefined && vehicle !== serviceRecord.vehicle.toString()) {
-      const oldVehicle = await Vehicle.findById(serviceRecord.vehicle).session(session);
-      if (oldVehicle && oldVehicle.status === 'SERVICE') {
-        oldVehicle.status = 'AVAILABLE';
-        await oldVehicle.save({ session });
+    // Vehicle update
+    if (isCustomVehicle !== undefined) {
+      serviceRecord.isCustomVehicle = Boolean(isCustomVehicle);
+    }
+    if (chassisNo) serviceRecord.chassisNo = chassisNo.trim().toUpperCase();
+    if (vehicleModel) serviceRecord.vehicleModel = vehicleModel.trim();
+    if (vehicleColor) serviceRecord.vehicleColor = vehicleColor.trim();
+
+    if (vehicle !== undefined && !serviceRecord.isCustomVehicle && vehicle !== serviceRecord.vehicle?.toString()) {
+      if (serviceRecord.vehicle) {
+        const oldVehicle = await Vehicle.findById(serviceRecord.vehicle).session(session);
+        if (oldVehicle && oldVehicle.status === 'SERVICE') {
+          oldVehicle.status = oldVehicle.customer ? 'SOLD' : 'AVAILABLE';
+          await oldVehicle.save({ session });
+        }
       }
-      const newVehicle = await Vehicle.findById(vehicle).session(session);
-      if (newVehicle) {
-        newVehicle.status = 'SERVICE';
-        await newVehicle.save({ session });
-        serviceRecord.vehicle = vehicle;
+      if (vehicle && mongoose.Types.ObjectId.isValid(vehicle)) {
+        const newVehicle = await Vehicle.findById(vehicle).populate('product').session(session);
+        if (newVehicle) {
+          newVehicle.status = 'SERVICE';
+          await newVehicle.save({ session });
+          serviceRecord.vehicle = newVehicle._id;
+          serviceRecord.chassisNo = newVehicle.chassisNo;
+          serviceRecord.vehicleModel = newVehicle.product?.name || 'EV Scooter';
+          serviceRecord.vehicleColor = newVehicle.color || 'Standard';
+        }
       }
     }
 
@@ -162,11 +288,13 @@ const updateJobCard = async (req, res) => {
       if (status === 'Completed' || status === 'Delivered') {
         serviceRecord.completedDate = new Date();
         
-        // Revert vehicle back to AVAILABLE when service completes
-        const vehicleDoc = await Vehicle.findById(serviceRecord.vehicle).session(session);
-        if (vehicleDoc && vehicleDoc.status === 'SERVICE') {
-          vehicleDoc.status = 'AVAILABLE';
-          await vehicleDoc.save({ session });
+        // Revert vehicle back to SOLD (or AVAILABLE if unsold)
+        if (serviceRecord.vehicle) {
+          const vehicleDoc = await Vehicle.findById(serviceRecord.vehicle).session(session);
+          if (vehicleDoc && vehicleDoc.status === 'SERVICE') {
+            vehicleDoc.status = vehicleDoc.customer ? 'SOLD' : 'AVAILABLE';
+            await vehicleDoc.save({ session });
+          }
         }
       }
     }
@@ -466,11 +594,21 @@ const generateInvoiceFromService = async (req, res) => {
     const { generateNextInvoiceNumber } = require('../invoices/invoice.controller');
     const invoiceNo = await generateNextInvoiceNumber();
     
+    const chassisNo = serviceRecord.chassisNo || serviceRecord.vehicle?.chassisNo || '';
+    const { paymentMethod = 'Cash', utrNo = '', paymentStatus = 'Paid' } = req.body || {};
+    const isPaid = paymentStatus === 'Paid';
+    const finalOutstanding = isPaid ? 0 : finalTotal;
+    
     const invoice = new Invoice({
       invoiceNo,
       invoiceDate: new Date(),
       customer: serviceRecord.customer,
       serviceJob: serviceRecord._id,
+      vehicleNo: chassisNo,
+      buyerOrderNo: `SRV-${serviceRecord.jobCardNo}`,
+      deliveryNote: 'Service & Maintenance Delivery',
+      dispatchedThrough: 'Workshop Handover',
+      termsOfDelivery: 'Workshop Handover',
       items: preparedItems,
       discountAmount: 0,
       taxableAmount,
@@ -479,21 +617,35 @@ const generateInvoiceFromService = async (req, res) => {
       igstAmount,
       roundOff,
       totalAmount: finalTotal,
-      outstandingAmount: 0,
-      paymentStatus: 'Paid',
+      outstandingAmount: finalOutstanding,
+      paymentStatus: isPaid ? 'Paid' : 'Unpaid',
+      paymentMethod: paymentMethod || 'Cash',
+      utrNo: paymentMethod === 'Cash' ? '' : (utrNo || '').trim(),
       status: 'ACTIVE',
       placeOfSupply: isInterState ? 'Out of State' : 'Rajasthan'
     });
     
     await invoice.save({ session });
     
-    // Link to service card
+    // Link to service card, automatically complete service call and set payment status
     serviceRecord.invoice = invoice._id;
-    serviceRecord.paymentStatus = 'Paid';
+    serviceRecord.status = 'Completed';
+    serviceRecord.paymentStatus = isPaid ? 'Paid' : 'Pending';
+    serviceRecord.completedDate = new Date();
+
+    // Revert vehicle back to SOLD (or AVAILABLE if unsold)
+    if (serviceRecord.vehicle) {
+      const vehicleDoc = await Vehicle.findById(serviceRecord.vehicle).session(session);
+      if (vehicleDoc && vehicleDoc.status === 'SERVICE') {
+        vehicleDoc.status = vehicleDoc.customer ? 'SOLD' : 'AVAILABLE';
+        await vehicleDoc.save({ session });
+      }
+    }
+
     await serviceRecord.save({ session });
     
     // Update customer outstanding receivable balance
-    customerDoc.balance += invoice.outstandingAmount; // Adds 0 since invoice is Paid
+    customerDoc.balance += invoice.outstandingAmount;
     await customerDoc.save({ session });
     
     await session.commitTransaction();

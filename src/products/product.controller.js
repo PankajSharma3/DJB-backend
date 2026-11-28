@@ -43,7 +43,7 @@ const getProducts = async (req, res) => {
       return {
         ...p,
         stockSummary: s,
-        availableStock: p.type === 'Vehicle' ? s.available : (p.minStock || 10),
+        availableStock: p.type === 'Vehicle' ? s.available : (p.type === 'Service' ? 9999 : (p.minStock || 10)),
         isAvailableForSale: p.type === 'Vehicle' ? s.available > 0 : true,
         isAvailableForQuote: p.type === 'Vehicle' ? s.available > 0 : true
       };
@@ -93,27 +93,28 @@ const createProduct = async (req, res) => {
       chargerNumber
     } = req.body;
     
-    const finalColor = (color || '').toString().trim();
+    const isService = type === 'Service';
+    const finalColor = (color || (isService ? 'N/A' : '')).toString().trim();
     const finalControllerNo = (controllerNo || controllerNumber || '').toString().trim();
     const finalChargerNo = (chargerNo || chargerNumber || '').toString().trim();
     const finalBatteryType = batteryType || (type === 'Vehicle' ? '60V/30AH' : 'N/A');
 
-    if (!name || !type || !hsnCode || gstRate === undefined || !finalColor) {
+    if (!name || !type || !hsnCode || gstRate === undefined || (!finalColor && !isService)) {
       return res.status(400).json({ 
-        message: 'Please provide all required fields: Name, Type, HSN Code, GST Rate, and Color are mandatory' 
+        message: 'Please provide all required fields: Name, Type, HSN/SAC Code, and GST Rate are mandatory' 
       });
     }
     
     const product = new Product({
       name: name.toString().trim(),
       type,
-      category: category ? category.toString().trim() : 'General',
+      category: category ? category.toString().trim() : (isService ? 'Service' : 'General'),
       hsnCode: hsnCode.toString().trim(),
       gstRate: Number(gstRate),
       purchasePrice: Number(purchasePrice) || 0,
       sellingPrice: Number(sellingPrice) || 0,
-      minStock: minStock !== undefined ? Number(minStock) : 2,
-      color: finalColor,
+      minStock: isService ? 0 : (minStock !== undefined ? Number(minStock) : 2),
+      color: finalColor || 'N/A',
       batteryType: finalBatteryType,
       controllerNo: finalControllerNo,
       chargerNo: finalChargerNo
@@ -155,7 +156,10 @@ const updateProduct = async (req, res) => {
       updateData.chargerNo = updateData.chargerNumber;
     }
 
-    if (updateData.color !== undefined && !updateData.color.toString().trim()) {
+    if (updateData.type === 'Service' && !updateData.color) {
+      updateData.color = 'N/A';
+    }
+    if (updateData.color !== undefined && !updateData.color.toString().trim() && product.type !== 'Service' && updateData.type !== 'Service') {
       return res.status(400).json({ message: 'Color is required and cannot be empty' });
     }
 

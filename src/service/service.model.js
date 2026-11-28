@@ -14,12 +14,48 @@ const serviceSchema = new mongoose.Schema({
   vehicle: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Vehicle',
-    required: true
+    required: false,
+    default: null
+  },
+  isCustomVehicle: {
+    type: Boolean,
+    default: false
+  },
+  chassisNo: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  vehicleModel: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  vehicleColor: {
+    type: String,
+    trim: true,
+    default: ''
   },
   customer: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Customer',
-    required: true
+    required: false,
+    default: null
+  },
+  customerName: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  customerPhone: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  customerAddress: {
+    type: String,
+    trim: true,
+    default: ''
   },
   complaint: {
     type: String,

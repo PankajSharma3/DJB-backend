@@ -8,7 +8,7 @@ const productSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['Vehicle', 'Spare Part', 'Accessory'],
+    enum: ['Vehicle', 'Spare Part', 'Accessory', 'Service'],
     required: true
   },
   category: {
@@ -39,7 +39,8 @@ const productSchema = new mongoose.Schema({
   },
   color: {
     type: String,
-    required: [true, 'Color is required'],
+    required: function() { return this.type === 'Vehicle'; },
+    default: 'N/A',
     trim: true
   },
   batteryType: {

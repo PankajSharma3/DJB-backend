@@ -27,7 +27,14 @@ const getInvoiceById = async (req, res) => {
     const invoice = await Invoice.findById(req.params.id)
       .populate('customer')
       .populate('items.product')
-      .populate('items.vehicle');
+      .populate('items.vehicle')
+      .populate({
+        path: 'serviceJob',
+        populate: [
+          { path: 'vehicle' },
+          { path: 'customer' }
+        ]
+      });
     if (!invoice) {
       return res.status(404).json({ message: 'Invoice not found' });
     }

@@ -123,6 +123,11 @@ const invoiceSchema = new mongoose.Schema({
     trim: true,
     default: ''
   },
+  vehicleNo: {
+    type: String,
+    trim: true,
+    default: ''
+  },
   outstandingAmount: {
     type: Number,
     required: true,
